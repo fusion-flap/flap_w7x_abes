@@ -19,6 +19,33 @@ import pandas as pd
 import flap
 
 
+_CXRS_DATA_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "cxrs_util_data")
+_CXRS_ARCHIVE_IMAGES = (
+    "ArchiveDB/raw/W7X/QSS_DivertorSpectroscopy/PI_CCD_06_1-QSS60OC095_DATASTREAM/0/Images/"
+)
+
+
+def _read_shot_spectra(exp_id, *, cache_data, object_name):
+    options = {'Scale Time': True, 'Cache Data': cache_data}
+    try:
+        return flap.get_data('W7X_WEBAPI', name='QSI-CXRS', exp_id=exp_id,
+                             options=options, object_name=object_name)
+    except OSError as exc:
+        if isinstance(exc, ConnectionError) or int(exp_id[:8]) < 20231201:
+            raise
+        return flap.get_data('W7X_WEBAPI', name=_CXRS_ARCHIVE_IMAGES, exp_id=exp_id,
+                             options=options, object_name=object_name)
+
+
+def _fit_data_paths(options):
+    defaults = {
+        "Supplementary_data_path": _CXRS_DATA_PATH,
+        "Instrumental_functions_datapath": _CXRS_DATA_PATH,
+    }
+    merged = flap.config.merge_options(defaults, options, data_source="W7X_ABES_CXRS")
+    return merged["Supplementary_data_path"], merged["Instrumental_functions_datapath"]
+
+
 def wavelength_grid_generator_op21(grid, w_s, roi,datapath_base):
     """
     Generates a wavelength grid for spectra measured by IsoPlane using 
@@ -36,7 +63,7 @@ def wavelength_grid_generator_op21(grid, w_s, roi,datapath_base):
         1D numpy array with the calibrated wavelength values
     """
     
-    calib_array = np.loadtxt(datapath_base+"/OP2_1/wavelength_calib_2023_"+grid+".txt")
+    calib_array = np.loadtxt(os.path.join(datapath_base, "OP2_1", f"wavelength_calib_2023_{grid}.txt"))
     # loading the calibration coeffs
     c0 = calib_array[roi-1, 0]
     c1 = calib_array[roi-1, 2]
@@ -60,7 +87,7 @@ def wavelength_grid_generator_op22(grid, w_s,datapath_base):
     OUTPUT:
         1D numpy array with the calibrated wavelength values
     """
-    calib_array = np.loadtxt(datapath_base+"/OP2_2/wavelength_calib_2024_"+grid+".txt")
+    calib_array = np.loadtxt(os.path.join(datapath_base, "OP2_2", f"wavelength_calib_2024_{grid}.txt"))
     # loading the calibration coeffs
     c0 = calib_array[0]
     c1 = calib_array[2]
@@ -201,11 +228,12 @@ class spectra:
                  dataobject - default: False
         time_correction: Boolean, whether or not perform correction on the
                          time axis using interval_shift()
+        data_name: string, optional W7X_WEBAPI signal name for reads by shot ID
     """
 
     def __init__(self, expe_id, data_source = 'W7X_WEBAPI', get_data="by shotID",
                  campaign=None, spatcal=False, time_correction=False,
-                 starttime = None, stoptime = None):
+                 starttime = None, stoptime = None, *, data_name=None):
         self.data_source = data_source
         self.expe_id = expe_id
         self.starttime = starttime
@@ -248,9 +276,12 @@ class spectra:
         
 
         #loading raw spectrometer data
-        if(data_source == 'W7X_WEBAPI' and get_data == "by shotID"):
+        if data_source == 'W7X_WEBAPI' and get_data == 'by shotID' and data_name == 'QSI-CXRS':
+            self.dataobj = _read_shot_spectra(expe_id, cache_data=True,
+                                              object_name='QSI_spectral_data')
+        elif(data_source == 'W7X_WEBAPI' and get_data == "by shotID"):
             self.dataobj = flap.get_data(data_source,
-                            name=f'{pre}DATASTREAM/0/Images/',
+                            name=data_name or f'{pre}DATASTREAM/0/Images/',
                             exp_id=expe_id,
                             options={'Scale Time': True,'Cache Data': False},
                             object_name='QSI_spectral_data')            
@@ -458,16 +489,12 @@ class spectra:
         OUTPUT:
             1D numpy array with the calibrated wavelength values
         """
-        try:
-            datapath_base_default = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'cxrs_util_data')
-        except NameError:
-            datapath_base_default = "cxrs_util_data"
-        default_options = {"Supplementary_data_path":datapath_base_default}
+        default_options = {"Supplementary_data_path": _CXRS_DATA_PATH}
         _options = flap.config.merge_options(default_options,options,data_source='W7X_ABES_CXRS')
         datapath_base = _options['Supplementary_data_path']
         if(self.campaign == "OP2.1" and man == False): #for OP2.1 a table contains the values
             settings_df = pd.read_excel(
-                datapath_base+"/OP2_1/discharge_table_for_spectral_measurements.xlsx")
+                os.path.join(datapath_base, "OP2_1", "discharge_table_for_spectral_measurements.xlsx"))
             settings = settings_df.loc[settings_df["Discharge"] == float(
                 self.expe_id)]
             self.grid = str(settings["Grid [g/mm]"].to_numpy()[0])+"g_per_mm"
@@ -1196,38 +1223,17 @@ class spectra:
         gauss=lambda lambd,s,A,mu:A*np.e**(-(((lambd-mu)**2)/s**2))
         gaussian = gauss(wl_grid, s, A, mu)
         doppler_spectrum = np.convolve(projection, gaussian, mode="same")
-        instr = None
-        if(sim==False):
-            if(self.campaign == "OP2.1"):
-                # convolution with instrumental function
-                instr = np.load(self.instr_funcs_datapath+"OP2_1/instr_funcs/"+self.grid+"_P0"+
-                        str(self.current_roi)+"_"+str(int(self.dslit))+
-                        "micron_slit.npy").ravel()
-            elif(self.campaign == "OP2.2"):
-                # convolution with instrumental function
-                instr = np.load(self.instr_funcs_datapath+"OP2_2/instr_funcs/"+self.grid+"_channel"+
-                            str(self.current_roi) +
-                            "_"+str(int(self.dslit))+"micron_slit_546nm.npy").ravel()
-        elif(sim==True):
-            # convolution with instrumental function
-            if(self.simd == 100):
-                if(self.campaign == "OP2.1"):
-                    instr = np.load(self.instr_funcs_datapath+"OP2_1/instr_funcs/"+self.simgrid+"_P0"+
-                                    str(self.current_roi) +
-                                "_"+str(int(self.simd))+"micron_slit.npy").ravel()
-                    
-                if(self.campaign == "OP2.2"):
-                    instr = np.load(self.instr_funcs_datapath+"OP2_2/instr_funcs/"+self.grid+"_channel"+
-                                str(self.current_roi) +
-                                "_"+str(int(self.dslit))+"micron_slit_546nm.npy").ravel()
-            else:
-                if(self.campaign == "OP2.1"):
-                    instr = np.load(self.instr_funcs_datapath+"/OP2_1/instr_funcs/"+self.simgrid+"_P03" +
-                                "_"+str(int(self.simd))+"micron_slit.npy").ravel()
-                elif(self.campaign == "OP2.2"):
-                    instr = np.load(self.instr_funcs_datapath+"OP2_2/instr_funcs/"+self.grid+"_channel"+
-                                str(self.current_roi) +
-                                "_"+str(int(self.dslit))+"micron_slit_546nm.npy").ravel()
+        if self.campaign == "OP2.1":
+            campaign_dir = "OP2_1"
+            grid = self.simgrid if sim else self.grid
+            slit = self.simd if sim else self.dslit
+            roi = 3 if sim and slit != 100 else self.current_roi
+            filename = f"{grid}_P0{roi}_{int(slit)}micron_slit.npy"
+        else:
+            campaign_dir = "OP2_2"
+            filename = f"{self.grid}_channel{self.current_roi}_{int(self.dslit)}micron_slit_546nm.npy"
+        instr_path = os.path.join(self.instr_funcs_datapath, campaign_dir, "instr_funcs", filename)
+        instr = np.load(instr_path).ravel()
         complete_spectrum = np.convolve(doppler_spectrum, instr, mode="same")
 
         return complete_spectrum
@@ -1647,20 +1653,13 @@ class spectra:
             'Instrumental_functions_datapath': string, path of the saved instrumental
             functions, which should be .npy files
         """
-        default_options = {"Supplementary_data_path":"data"}
-        _options = flap.config.merge_options(default_options,options,data_source='W7X_ABES_CXRS')
-        try:
-            self.supl_data_path = _options['Supplementary_data_path']
-            self.instr_funcs_datapath = _options['Instrumental_functions_datapath']
-        except (KeyError, TypeError):
-            self.supl_data_path = 'data'
-            self.instr_funcs_datapath = 'data'
+        self.supl_data_path, self.instr_funcs_datapath = _fit_data_paths(options)
         if(self.campaign == "OP2.1"):
             
             #central position of the first lens
             centre_of_lens = np.array([1.305624, 6.094843, -3.013095])
             #viewed positions of the channels
-            roi_pos = np.loadtxt(self.supl_data_path+"/OP2_1/ROI_pos.txt")
+            roi_pos = np.loadtxt(os.path.join(self.supl_data_path, "OP2_1", "ROI_pos.txt"))
             self.observation_directions = np.zeros(
                 (roi_pos.shape[0], roi_pos.shape[1]))
             for i in range(roi_pos.shape[1]):
@@ -1679,7 +1678,7 @@ class spectra:
                 slicing={"Wavelength": flap.Intervals(wstart, wstop)})
             if(fittype == "CV"):
                 #magnetic field data from Gábor Cseh
-                self.B = np.loadtxt(self.supl_data_path+"/OP2_1/"+self.expe_id+".txt")
+                self.B = np.loadtxt(os.path.join(self.supl_data_path, "OP2_1", f"{self.expe_id}.txt"))
                 self.Babs = np.sqrt(np.sum(self.B[:, roi-1]**2))
                 divider = np.sqrt(
                     np.sum(self.observation_directions[:, roi-1]**2))*self.Babs
@@ -1689,8 +1688,10 @@ class spectra:
                 
                 #no exact data - saved approximation proposed by Oliver Ford
                 #for the Zeeman components, done by the webservice of Dorothea Gradic
-                with open(self.supl_data_path+"/OP2_1/"+'getZeeman_CV_ROI'+
-                          str(self.current_roi)+'.json', 'r') as f:
+                zeeman_path = os.path.join(
+                    self.supl_data_path, "OP2_1", f"getZeeman_CV_ROI{self.current_roi}.json"
+                )
+                with open(zeeman_path, 'r') as f:
                     datafile = json.load(f)
                 
                 self.zc_locations = np.array(datafile['wavelengths'])/10
@@ -1738,7 +1739,7 @@ class spectra:
                     plt.grid()
                 
             elif(fittype == "CVI"):
-                self.B = np.loadtxt(self.supl_data_path+"/OP2_1/"+self.expe_id+".txt")
+                self.B = np.loadtxt(os.path.join(self.supl_data_path, "OP2_1", f"{self.expe_id}.txt"))
                 self.Babs = np.sqrt(np.sum(self.B[:, roi-1]**2))
                 divider = np.sqrt(
                     np.sum(self.observation_directions[:, roi-1]**2))*self.Babs
@@ -2009,17 +2010,10 @@ class spectra:
             'Instrumental_functions_datapath': string, path of the saved instrumental
             functions, which should be .npy files
         """
-        default_options = {"Supplementary_data_path":"data"}
-        _options = flap.config.merge_options(default_options,options,data_source='W7X_ABES_CXRS')
-        try:
-            self.supl_data_path = _options['Supplementary_data_path']
-            self.instr_funcs_datapath = _options['Instrumental_functions_datapath']
-        except (KeyError, TypeError):
-            self.supl_data_path = 'data'
-            self.instr_funcs_datapath = 'data'
+        self.supl_data_path, self.instr_funcs_datapath = _fit_data_paths(options)
         if(self.campaign == "OP2.1"):
             centre_of_lens = np.array([1.305624, 6.094843, -3.013095])
-            roi_pos = np.loadtxt(self.supl_data_path+"/OP2_1/"+"ROI_pos.txt")
+            roi_pos = np.loadtxt(os.path.join(self.supl_data_path, "OP2_1", "ROI_pos.txt"))
             self.observation_directions = np.zeros(
                 (roi_pos.shape[0], roi_pos.shape[1]))
             for i in range(roi_pos.shape[1]):
@@ -2036,7 +2030,7 @@ class spectra:
             self.active = self.active.slice_data(
                 slicing={"Wavelength": flap.Intervals(wstart, wstop)})
             if(fittype == "CV"):
-                self.B = np.loadtxt(self.supl_data_path+"/OP2_1/"+self.expe_id+".txt")
+                self.B = np.loadtxt(os.path.join(self.supl_data_path, "OP2_1", f"{self.expe_id}.txt"))
                 self.Babs = np.sqrt(np.sum(self.B[:, roi-1]**2))
                 divider = np.sqrt(
                     np.sum(self.observation_directions[:, roi-1]**2))*self.Babs
@@ -2047,8 +2041,10 @@ class spectra:
                 self.errparam = np.array([0.07875014474033012,0.4501855052541737]) 
                 #on a H line (486 nm), and on the background, respectively, for 9s
                 
-                with open(self.supl_data_path+'getZeeman_CV_ROI'+str(self.current_roi)+
-                          '.json', 'r') as f:
+                zeeman_path = os.path.join(
+                    self.supl_data_path, "OP2_1", f"getZeeman_CV_ROI{self.current_roi}.json"
+                )
+                with open(zeeman_path, 'r') as f:
                     datafile = json.load(f)
                 
                 self.zc_locations = np.array(datafile['wavelengths'])/10
@@ -2060,7 +2056,7 @@ class spectra:
                 return Terr
             
             elif(fittype == "CVI"):
-                self.B = np.loadtxt(self.supl_data_path+"/OP2_1/"+self.expe_id+".txt")
+                self.B = np.loadtxt(os.path.join(self.supl_data_path, "OP2_1", f"{self.expe_id}.txt"))
                 self.Babs = np.sqrt(np.sum(self.B[:, roi-1]**2))
                 divider = np.sqrt(
                     np.sum(self.observation_directions[:, roi-1]**2))*self.Babs

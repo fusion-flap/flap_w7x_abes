@@ -53,17 +53,8 @@ def w7x_abes_cxrs_get_data(exp_id=None, data_name=None, no_data=False, options=N
                        "Spatial calibration": True
                        }
     _options = flap.config.merge_options(default_options,options,data_source='W7X_ABES_CXRS')
-    d = flap.get_data('W7X_WEBAPI', name='QSI-CXRS',
-                              exp_id=exp_id,
-                              options={'Scale Time': True,
-                                       'Cache Data': _options["Cache data"]},
-                              object_name=data_name)
-    time_coord = copy.deepcopy(d.get_coordinate_object("Time"))
-    time_coord.start = time_coord.values[0]
-    time_coord.step = np.median(time_coord.values[1:]-time_coord.values[:-1])
-    time_coord.mode.equidistant = True
-    d.del_coordinate("Time")
-    d.add_coordinate_object(time_coord)
+    d = cxrs._read_shot_spectra(exp_id, cache_data=_options["Cache data"],
+                               object_name=data_name)
     d.data_source = data_source
     channel_coord = copy.deepcopy(d.get_coordinate_object("Coord 1"))
     channel_coord.unit.name = "Channel"
@@ -71,22 +62,7 @@ def w7x_abes_cxrs_get_data(exp_id=None, data_name=None, no_data=False, options=N
     d.add_coordinate_object(channel_coord)
     
     
-    data_source = [line for line in d.info.split("\n") if "Source:" in line][0].split("Source:")[1][1:]
-    
-    # getting the grating, central wavelength setting, slit width
-    central_wavelength = np.mean(webapi.get_data(exp_id,
-                                                 data_name = f"{data_source.split('DATASTREAM')[0]}PARLOG/parms/IsoPlaneControl/config/centralWavelength/").data)
-    grating = int(np.mean(webapi.get_data(exp_id,
-                                      data_name = f"{data_source.split('DATASTREAM')[0]}PARLOG/parms/IsoPlaneControl/config/gratingNumber/").data))
-    grating_dict={0: "1200g_per_mm", 
-                  1: "1800g_per_mm",
-                  2: "2400g_per_mm"}
-    slit_width = np.mean(webapi.get_data(exp_id,
-                                         data_name = f"{data_source.split('DATASTREAM')[0]}PARLOG/parms/IsoPlaneControl/config/slitWidth/").data)
-    
-    d.config = {"Central wavelength": central_wavelength,
-                "Grating": grating_dict[grating],
-                "Slit width": slit_width}
+    d.config = _read_spectrometer_settings(d, exp_id)
 
     
     if _options['Spatial calibration'] is True:
@@ -101,6 +77,37 @@ def w7x_abes_cxrs_get_data(exp_id=None, data_name=None, no_data=False, options=N
                                 options={"Cache data": _options["Cache data"]})
          
     return d
+
+
+def _spectrometer_parlog_path(data_object):
+    source = next(line.split('Source:', 1)[1].strip()
+                  for line in data_object.info.splitlines() if line.startswith('Source:'))
+    return f"{source.split('DATASTREAM', 1)[0]}PARLOG/parms"
+
+
+def _read_spectrometer_settings(data_object, exp_id):
+    config_path = f'{_spectrometer_parlog_path(data_object)}/IsoPlaneControl/config'
+    setting_names = {
+        'Central wavelength': 'centralWavelength',
+        'Grating': 'gratingNumber',
+        'Slit width': 'slitWidth',
+    }
+    settings = {
+        name: np.mean(webapi.get_data(exp_id, data_name=f'{config_path}/{field}/').data)
+        for name, field in setting_names.items()
+    }
+    gratings = {0: '1200g_per_mm', 1: '1800g_per_mm', 2: '2400g_per_mm'}
+    settings['Grating'] = gratings[int(settings['Grating'])]
+    return settings
+
+
+def _read_camera_roi_config(data_object, exp_id, *, cache_data=True):
+    parlog = _spectrometer_parlog_path(data_object)
+    data = flap.get_data('W7X_WEBAPI', name=f'{parlog}/PICam/config/Rois_configString/',
+                         exp_id=exp_id, options={'Scale Time': True, 'Cache Data': cache_data},
+                         object_name='ROIs')
+    return data.data[0]
+
 
 def cxrs_add_coordinate(data_object,
                    coordinates,
@@ -138,19 +145,14 @@ def cxrs_add_coordinate(data_object,
         exp_id = data_object.exp_id
 
     #Spatial coordinates
-    data_source = [line for line in data_object.info.split("\n") if "Source:" in line][0].split("Source:")[1][1:]
-    d = flap.get_data('W7X_WEBAPI', name=f"{data_source.split('DATASTREAM')[0]}PARLOG/parms/PICam/config/Rois_configString/",
-                      exp_id=exp_id,
-                      options={'Scale Time': True,
-                               'Cache Data': _options["Cache data"]},
-                      object_name="ROIs")
+    roi_config = _read_camera_roi_config(data_object, exp_id, cache_data=_options['Cache data'])
     patch_config, temp1, temp2 = cxrs_util.read_fibre_config(exp_id)
-    roi_names = [ROI.split(",")[0] for ROI in d.data[0].split("{")[2:] if "Enabled" in ROI]
+    roi_names = [ROI.split(",")[0] for ROI in roi_config.split("{")[2:] if "Enabled" in ROI]
 
     if int(exp_id[:4])<2024:
         roi_names = ["A."+str(roi[-1]).zfill(2) for roi in roi_names]
     if "channel" in roi_names[0]: #At some point Barnabas changed the naming convention of the ROIs
-        roi_names = [ROI.split(",")[0] for ROI in d.data[0].split("{")[1:] if "Enabled" in ROI]
+        roi_names = [ROI.split(",")[0] for ROI in roi_config.split("{")[1:] if "Enabled" in ROI]
         roi_names = ["A."+str(roi.split("channel ")[1]).zfill(2) for roi in roi_names]
     signal_names = copy.deepcopy(data_object.get_coordinate_object('Channel'))
     signal_names.unit.name = "Fiber name"

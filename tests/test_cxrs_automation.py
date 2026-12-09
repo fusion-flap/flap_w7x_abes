@@ -211,59 +211,60 @@ class automated_cxrs_calculation():
                     crossings.append((i - 1, direction))
             return crossings
         
-        # def extract_cxrs_parameters():
-        #     """
-        #     Extract CXRS parameters from a given log data dictionary.
+        def extract_cxrs_parameters():
+            """
+            Extract CXRS parameters from a given log data dictionary.
           
-        #     Returns:
-        #         dict: A dictionary with extracted CXRS parameters.
-        #     """
-        #     try:
-        #     # Extract the log description from the dictionary
-        #         log_text = self.logbook.get('_source', {}).get('description', '')
-        #         if not log_text:
-        #             return {"Error": "Log description not found."}
+            Returns:
+                dict: A dictionary with extracted CXRS parameters.
+            """
+            try:
+            # Extract the log description from the dictionary
+                log_text = self.logbook.get('_source', {}).get('description', '')
+                if not log_text:
+                    return {"Error": "Log description not found."}
             
-        #         # Define a pattern to identify the CXRS section
-        #         cxrs_pattern = r"---CXRS AUTOLOG---(.*?)---"
+                # Define a pattern to identify the CXRS section
+                cxrs_pattern = r"---CXRS AUTOLOG---(.*?)---"
             
-        #         # Search for the CXRS section in the log
-        #         cxrs_section = re.search(cxrs_pattern, log_text, re.DOTALL)
-        #         if not cxrs_section:
-        #             return {"Error": "CXRS section not found in the log."}
+                # Search for the CXRS section in the log
+                cxrs_section = re.search(cxrs_pattern, log_text, re.DOTALL)
+                if not cxrs_section:
+                    return {"Error": "CXRS section not found in the log."}
             
-        #         # Extracted section text
-        #         cxrs_text = cxrs_section.group(1)
+                # Extracted section text
+                cxrs_text = cxrs_section.group(1)
             
-        #         # Define patterns to extract specific parameters
-        #         patterns = {
-        #             "Number of channels": r"Number of channels:\s*(\d+)",
-        #             "Number of images": r"Number of images:\s*(\d+)",
-        #             "Central wavelength": r"Central wavelength:\s*([\d.]+)",
-        #             "Grating": r"Grating:\s*(\d+g_per_mm)",
-        #             "Slit width": r"Slit width:\s*([\d.-]+)",
-        #             "Major radii": r"Major radii\s*([\d.-]+-[\d.-]+)m",
-        #             "Remark": r"Remark:\s*(.*)"
-        #         }
+                # Define patterns to extract specific parameters
+                patterns = {
+                    "Number of channels": r"Number of channels:\s*(\d+)",
+                    "Number of images": r"Number of images:\s*(\d+)",
+                    "Central wavelength": r"Central wavelength:\s*([\d.]+)",
+                    "Grating": r"Grating:\s*(\d+g_per_mm)",
+                    "Slit width": r"Slit width:\s*([\d.-]+)",
+                    "Major radii": r"Major radii\s*([\d.-]+-[\d.-]+)m",
+                    "Remark": r"Remark:\s*(.*)"
+                }
             
-        #         # Extract parameters using the defined patterns
-        #         cxrs_parameters = {}
-        #         for key, pattern in patterns.items():
-        #             match = re.search(pattern, cxrs_text)
-        #             if match:
-        #                 cxrs_parameters[key] = match.group(1)
-        #             else:
-        #                 cxrs_parameters[key] = "Not found"
+                # Extract parameters using the defined patterns
+                cxrs_parameters = {}
+                for key, pattern in patterns.items():
+                    match = re.search(pattern, cxrs_text)
+                    if match:
+                        cxrs_parameters[key] = match.group(1)
+                    else:
+                        cxrs_parameters[key] = "Not found"
             
-        #             self.cxrs_parameters=cxrs_parameters
-        #     except:
-        #         print("Error: Log description not found.")
-        #         return {"Error": "Log description not found."}
+                    self.cxrs_parameters=cxrs_parameters
+            except:
+                print("Error: Log description not found.")
+                return {"Error": "Log description not found."}
         
         def get_cxrs_parameters():
-            flap.config.read()
-            d = flap.get_data('W7X_ABES_CXRS', name='CXRS_TEST',exp_id=self.exp_id,object_name=f"CXRS_{self.exp_id}")
-            self.cxrs_parameters=d.config
+            data = flap.get_data('W7X_ABES_CXRS', name='CXRS_TEST', exp_id=self.exp_id,
+                                 options={'Spatial calibration': False},
+                                 object_name=f"CXRS_{self.exp_id}")
+            self.cxrs_parameters = data.config
             
         
         def parameter_definition():
@@ -364,7 +365,7 @@ class automated_cxrs_calculation():
                 self.dslit = 150
         find_plasma_and_beam_time_overlap()
         calculate_evaluation_time_ranges()
-        # extract_cxrs_parameters()
+        extract_cxrs_parameters()
         get_cxrs_parameters()
         parameter_definition()
 
@@ -444,7 +445,8 @@ class automated_cxrs_calculation():
             time_ranges (list): A list of arrays representing the time ranges used for integration for each ROI.
         """
         # Generate spectral data
-        spec = flap_w7x_abes.spectra(self.exp_id, campaign=self.campaign, spatcal=True)
+        spec = flap_w7x_abes.spectra(self.exp_id, campaign=self.campaign, spatcal=True,
+                                     data_name='QSI-CXRS')
         
         # Get active ROI coordinates
         self.active_roi = spec.dataobj.coordinate('ROI')[0][0, :, 0]
@@ -545,7 +547,8 @@ class automated_cxrs_calculation():
             raise AttributeError("Required properties (signal_matrix or time_ranges_all) are missing. "
                                  "Run plot_lightprofile first.")
     
-        spec = flap_w7x_abes.spectra(self.exp_id, campaign=self.campaign, spatcal=True)
+        spec = flap_w7x_abes.spectra(self.exp_id, campaign=self.campaign, spatcal=True,
+                                     data_name='QSI-CXRS')
         spec.wavelength_calibration(man=True, grid=self.grating, wavelength_setting=self.wavelength_setting)
         # Initialize storage for temperature and error matrices, and full solutions
         temp_matrix = np.full(self.signal_matrix.shape, np.nan)  # NaN for skipped channels
@@ -655,5 +658,5 @@ class automated_cxrs_calculation():
 #                   tstart,tstop,backg,itern,plots=False)
     
 plt.close("all")    
-a=automated_cxrs_calculation("20240926.031")
+a=automated_cxrs_calculation("20261209.027")
 # test_tempfit_op22()
