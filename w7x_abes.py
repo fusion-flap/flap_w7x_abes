@@ -515,19 +515,23 @@ def calibrate(data_arr, signal_proc, read_range, exp_id=None, options=None):
     return data_arr, data_err, calfac_err_dataobject
 
 def calculate_amplitude_calibration(shotID, options={}):
+    """Write amplitude calibration factors from a chopped light profile.
 
+    Set options={'Fast light profile': False} to load all channels together.
+    """
     options_default={'Time window': None,
                      'Sample window': None,
-                     'Amplitude calib. path': flap.config.get('Module W7X_ABES', 'Amplitude calib. path'),
                      'Overwrite': False,
                      'Partial intervals': False,
-                     'Chop delay': read_chopshift(shotID),
                      'Plot': False}
     options = {**options_default, **options}
+    if 'Amplitude calib. path' not in options:
+        options['Amplitude calib. path'] = flap.config.get('Module W7X_ABES', 'Amplitude calib. path')
     options['Amplitude calibration'] = False
-    chop_delay = copy.deepcopy(options['Chop delay'])
+    chop_delay = options.pop('Chop delay', None)
+    if chop_delay is None:
+        chop_delay = read_chopshift(shotID)
     plot_data = options['Plot']
-    del options['Chop delay']
     del options['Plot']
     
     filename = os.path.join(options['Amplitude calib. path'], shotID+'.cld')
@@ -535,29 +539,21 @@ def calculate_amplitude_calibration(shotID, options={}):
             raise ValueError('Calibration data ('+filename+") already exists. To overwrite, set options['Overwrite']=True.")
     del options['Overwrite']
 
-    if (options['Time window'] is not None):
-        del options['Sample window']
-        data_range = copy.deepcopy(options['Time window'])
-        del options['Time window']
-        light_profile = w7x_abes_get_data(exp_id=shotID, data_name='ABES-*', options=options,
-                                        coordinates=[flap.Coordinate(name='Time',c_range=data_range)])
-    elif (options['Sample window'] is not None):
-        del options['Time window']
-        data_range = copy.deepcopy(options['Sample window'])
-        del options['Sample window']
-        light_profile = w7x_abes_get_data(exp_id=shotID, data_name='ABES-*', options=options,
-                                        coordinates=[flap.Coordinate(name='Sample',c_range=data_range)])
-    else:
+    timerange = options.pop('Time window')
+    samplerange = options.pop('Sample window')
+    if timerange is None and samplerange is None:
         raise ValueError('A "Sample window" or a "Time window" vector of length 2 should be given in'+
                          ' the options dictionary.')
 
-    # Removing the background
-    beam_on = proc_chopsignals(dataobject=light_profile,
-                       on_options={'Start delay': chop_delay[0], 'End delay': chop_delay[1], 'Partial intervals':options['Partial intervals']},
-                       off_options={'Start delay': chop_delay[0], 'End delay': chop_delay[1],  'Partial intervals':options['Partial intervals']},
-                       options=options, test=False)
+    data_options = {key: value for key, value in options.items()
+                    if key not in ('Fast light profile', 'Average Chopping Period', 'Deflection')}
+    timing_options = {'Start delay': chop_delay[0], 'End delay': chop_delay[1],
+                      'Partial intervals': options['Partial intervals']}
+    beam_on = proc_chopsignals(exp_id=shotID, signals='ABES-*', timerange=timerange,
+                              samplerange=samplerange, data_options=data_options,
+                              on_options=timing_options, off_options=timing_options,
+                              options=options)
 
-    del light_profile
     beam_on = beam_on.slice_data(summing={'Time': 'Mean'})
     if plot_data is True:
         plt.subplot(2,1,1)
@@ -914,7 +910,7 @@ def w7x_abes_get_data(exp_id=None, data_name=None, no_data=False, options=None, 
         datapath_base = 'data'
     if (type(exp_id) is not str):
         raise ValueError("exp_id should be a string of format yyyymmdd.xxx")
-    datapath = os.path.join(datapath_base,exp_id)
+    datapath = os.path.join(os.path.expanduser(datapath_base),exp_id)
     xmlfile = os.path.join(datapath, exp_id + '_config.xml')
     xml = flap.FlapXml()
     if os.path.exists(xmlfile) is False:
@@ -1042,7 +1038,7 @@ def w7x_abes_get_data(exp_id=None, data_name=None, no_data=False, options=None, 
         offset_timerange = None
 
     try:
-        if (offset_timerange is not None):
+        if (offset_timerange is not None and not no_data):
             if (type(offset_timerange) is not list):
                 raise ValueError("Invalid Offset timerange. Should be list or string.")
             if ((len(offset_timerange) != 2) or (offset_timerange[0] >= offset_timerange[1])) :
@@ -1137,6 +1133,7 @@ def w7x_abes_get_data(exp_id=None, data_name=None, no_data=False, options=None, 
             raise e
         data_dim = data_arr.ndim    
     else:
+        data_arr = data_err = calfac_err = None
         if (len(ADC_proc) != 1):
             data_dim = 2
         else:
@@ -1200,7 +1197,7 @@ def w7x_abes_get_data(exp_id=None, data_name=None, no_data=False, options=None, 
                                  )
 
     data_title = "W7-X ABES data"
-    if (data_arr.ndim == 1):
+    if (data_dim == 1):
         data_title += " (" + signal_proc[0] + ")"
 
     d = flap.DataObject(data_array=data_arr,
@@ -1209,6 +1206,7 @@ def w7x_abes_get_data(exp_id=None, data_name=None, no_data=False, options=None, 
                         coordinates=coord,
                         exp_id=exp_id,
                         data_title=data_title,
+                        data_shape=(ndata_out, len(ADC_proc)) if data_dim == 2 else (ndata_out,),
                         info={'Options':_options, 'Calibration factor error': calfac_err,'Config':config},
                         data_source="W7X_ABES")
     if _options['Spatial calibration'] is True:
@@ -1370,7 +1368,7 @@ def proc_chopsignals_single(dataobject=None, exp_id=None,timerange=None,
     if dataobject is not None:
         exp_id = dataobject.exp_id
 
-    o = copy.deepcopy(on_options)
+    o = copy.deepcopy(on_options or {})
     if 'Datapath' in options.keys():
         o['Datapath'] = options['Datapath']
     if 'W7X_ABES' not in flap.list_data_sources():
@@ -1379,10 +1377,10 @@ def proc_chopsignals_single(dataobject=None, exp_id=None,timerange=None,
 
     if timerange is None and samplerange is None:
         if "Sample" not in dataobject.coordinate_names():
-            timerange = [np.min(dataobject.coordinate('Time')[0]), np.max(dataobject.coordinate('Time')[0])]
+            timerange = dataobject.coordinate_range('Time')[0]
             coord_dict = {'Time':timerange}
         else:
-            samplerange = [np.min(dataobject.coordinate('Sample')[0]), np.max(dataobject.coordinate('Sample')[0])]
+            samplerange = dataobject.coordinate_range('Sample')[0]
             coord_dict = {'Sample':samplerange}
     elif timerange is not None:
         coord_dict = {'Time':timerange}
@@ -1397,7 +1395,7 @@ def proc_chopsignals_single(dataobject=None, exp_id=None,timerange=None,
                             object_name='Beam_on',
                             )
     
-    o = copy.deepcopy(off_options)
+    o = copy.deepcopy(off_options or {})
     if 'Datapath' in options.keys():
         o['Datapath'] = options['Datapath']
     o.update({'State':{'Chop': 1, 'Defl': 0}})
@@ -1536,8 +1534,10 @@ def proc_chopsignals_single(dataobject=None, exp_id=None,timerange=None,
 
         # in this case the passed dataobject is used and only the chopper data is obtained from file
         #there is sometimes some weird slicing error, probably  due to rounding, that is to be corrected in the following
-        while np.min(d_beam_on.coordinate("Sample")[0]) < np.min(dataobject.coordinate("Sample")[0]):
-                d_beam_on.get_coordinate_object("Sample").start += d_beam_on.get_coordinate_object("Sample").step[0]
+        first_sample, last_sample = dataobject.coordinate_range('Sample')[0]
+        beam_on_samples = d_beam_on.get_coordinate_object('Sample')
+        while d_beam_on.coordinate_range('Sample')[0][0] < first_sample:
+            beam_on_samples.start += beam_on_samples.step[0]
         
         dataobject_beam_on = dataobject.slice_data(slicing={'Sample': d_beam_on})
 
@@ -1545,9 +1545,9 @@ def proc_chopsignals_single(dataobject=None, exp_id=None,timerange=None,
         # "Rel. Time in int(Time)" varies. For dimension 1 it is 'Start Time in int(Time)' that varies
         dataobject_beam_on = process_chopped_dataobject(dataobject_beam_on, options=options)
 
-        if d_beam_off.coordinate('Sample')[0][-1] > dataobject.coordinate('Sample')[0][-1]:
-            d_beam_off.shape = [int((dataobject.coordinate('Sample')[0][-1]-d_beam_off.coordinate('Sample')[0][0])/
-                                   d_beam_off.get_coordinate_object('Sample').step)]
+        beam_off_samples = d_beam_off.get_coordinate_object('Sample')
+        if d_beam_off.coordinate_range('Sample')[0][1] > last_sample:
+            d_beam_off.shape = [int((last_sample - beam_off_samples.start) / beam_off_samples.step[0])]
 
         dataobject_beam_off = dataobject.slice_data(slicing={'Sample': d_beam_off}, options={'Partial intervals':True})
 
@@ -1588,25 +1588,20 @@ def proc_chopsignals_single(dataobject=None, exp_id=None,timerange=None,
             else:
                 print('Calibration error not considered')
 
-        #add electrc noise using offset data
-        del o['State']
+        # Add pre-trigger electronic noise using the same data location as the signal.
         if 'Signal name' in dataobject.coordinate_names() and options['Average Chopping Period'] is True:
+            noise_options = {}
+            data_options = dataobject.info.get('Options', {}) if isinstance(dataobject.info, dict) else {}
+            if 'Datapath' in options or 'Datapath' in data_options:
+                noise_options['Datapath'] = options.get('Datapath', data_options.get('Datapath'))
+            signal = dataobject.get_coordinate_object('Signal name').values[0]
             try:
-                offset = flap.get_data('W7X_ABES',
-                              exp_id=exp_id,
-                              coordinates={'Time':[-0.1,0.1]},
-                              name=dataobject.get_coordinate_object('Signal name').values[0],
-                              object_name='ABES'
-                              )
+                offset = flap.get_data('W7X_ABES', exp_id=exp_id, coordinates={'Time': [-0.1, 0.1]},
+                                       name=signal, object_name='ABES', options=noise_options)
             except OSError:
-                #no amplitude calibration present yet
-                offset = flap.get_data('W7X_ABES',
-                              exp_id=exp_id,
-                              coordinates={'Time':[-0.1,0.1]},
-                              name=dataobject.get_coordinate_object('Signal name').values[0],
-                              object_name='ABES',
-                              options = {'Amplitude calibration': False}
-                              )
+                offset = flap.get_data('W7X_ABES', exp_id=exp_id, coordinates={'Time': [-0.1, 0.1]},
+                                       name=signal, object_name='ABES',
+                                       options={**noise_options, 'Amplitude calibration': False})
             chop = np.mean(d_beam_on.coordinate("Time")[2]-d_beam_on.coordinate("Time")[1])
             if chop<1e-4:
                 if np.min(offset.coordinate("Time")[0]) < -1e-6:
@@ -1752,87 +1747,125 @@ def chopped_signals(exp_ID,timerange=None,signals='ABES-[1-40]',datapath=None,ba
         return d_on
     
     
+def _process_profile_channels(dataobject, channel_name, process_channel, read_data=None):
+    """Use FLAP to select channel coordinates without slicing the full sample array."""
+    channel_coords = [copy.deepcopy(coord) for coord in dataobject.coordinates
+                      if coord.dimension_list == [1]]
+    for coord in channel_coords:
+        coord.dimension_list = [0]
+    selector = flap.DataObject(data_array=np.arange(dataobject.shape[1]), coordinates=channel_coords,
+                               data_source=dataobject.data_source)
+    sample_coords = [coord for coord in dataobject.coordinates if 1 not in coord.dimension_list]
+
+    for value in selector.get_coordinate_object(channel_name).values:
+        selection = selector.slice_data(slicing={channel_name: value})
+        if read_data is None:
+            index = selection.data.item()
+            channel = copy.copy(dataobject)
+            channel.data = dataobject.data[:, index]
+            if isinstance(dataobject.error, list):
+                channel.error = [error[:, index] for error in dataobject.error]
+            elif dataobject.error is not None:
+                channel.error = dataobject.error[:, index]
+            channel.shape = channel.data.shape
+        else:
+            signal = selection.get_coordinate_object('Signal name').values[0]
+            channel = read_data(data_name=signal)
+            channel.data_title = dataobject.data_title
+        channel.coordinates = copy.deepcopy(sample_coords) + selection.coordinates
+        yield process_channel(dataobject=channel)
+
+
 def proc_chopsignals(dataobject=None, exp_id=None,timerange=None,
                      samplerange=None, signals='ABES-[1-40]', on_options=None,
                      off_options=None, off_axis_background_correction=False,
-                     test=None, options={}):
-    """ Calculate signals in beam on and beam/off phases of the measurement and
-        correct the beam-on phases with the beam-off. Further information in the comments of 
-        proc_chopsignals_single
+                     test=None, options={}, data_options=None):
+    """Calculate background-subtracted ABES signals using proc_chopsignals_single.
+
+    Fast light profile processes one channel at a time by default. Set
+    options={'Fast light profile': False} to use the original batch processing.
+    Pass exp_id and signals in place of dataobject to read channels on demand.
+    data_options supplies W7X_ABES reader options for that form.
     """
     options_default = {'Average Chopping Period': True,
                        'Correct for discharges': False,
-                       'Deflection': 0}
+                       'Deflection': 0,
+                       'Fast light profile': True}
     options = {**options_default, **options}
-    
+
+    read_data = None
+    if dataobject is None:
+        read_options = dict(data_options or {})
+        if 'Datapath' in options:
+            read_options.setdefault('Datapath', options['Datapath'])
+        coordinates = []
+        if timerange is not None:
+            coordinates.append(flap.Coordinate(name='Time', c_range=timerange))
+        elif samplerange is not None:
+            coordinates.append(flap.Coordinate(name='Sample', c_range=samplerange))
+        read_data = partial(w7x_abes_get_data, exp_id=exp_id, coordinates=coordinates,
+                            options=read_options)
+        dataobject = read_data(data_name=signals, no_data=options['Fast light profile'])
+        # Match the loaded sample centres when the reader clips or resamples the requested window.
+        timerange = None
+        samplerange = dataobject.coordinate_range('Sample')[0]
+    if isinstance(dataobject.info, dict) and 'Datapath' in dataobject.info.get('Options', {}):
+        options.setdefault('Datapath', dataobject.info['Options']['Datapath'])
+
     naming_conventions = ["Channel", "Signal name", "Device R", "Beam axis"]
     channel_naming = []
     for name in naming_conventions:
         if name in dataobject.coordinate_names():
             channel_naming.append(name)
     
-    off_axis_background_correction = True
-    if off_axis_background_correction is True: 
-        #In this case the signals on the L and R channels are used to correct for variatiosn on the background
-        #This might be necessary for a slow modulated beam using sodium neutralization
-        bgm =  calculate_background_variation(dataobject=dataobject, exp_id=exp_id, timerange=timerange,\
-                                              samplerange=samplerange, on_options=on_options, off_options=off_options,\
-                                              options=options)
+    fast_profile = (options['Fast light profile'] and len(dataobject.shape) == 2
+                    and bool(channel_naming)
+                    and dataobject.get_coordinate_object(channel_naming[0]).dimension_list == [1]
+                    and all(1 not in coord.dimension_list or coord.dimension_list == [1]
+                            for coord in dataobject.coordinates))
+    if dataobject.data is None and not fast_profile and read_data is not None:
+        dataobject = read_data(data_name=signals)
+        read_data = None
+
+    bgm = None
+    if off_axis_background_correction:
+        bgm = calculate_background_variation(dataobject=dataobject, exp_id=exp_id,
+                                             timerange=timerange, samplerange=samplerange,
+                                             on_options=on_options, off_options=off_options,
+                                             options=options)
+
+    process_channel = partial(proc_chopsignals_single, timerange=timerange, samplerange=samplerange,
+                              test=test, on_options=on_options, off_options=off_options,
+                              bgm=bgm, options=options)
+    if len(dataobject.shape) == 1:
+        return process_channel(dataobject=dataobject)
+    if fast_profile:
+        results = list(_process_profile_channels(dataobject, channel_naming[0],
+                                                 process_channel, read_data))
     else:
-        bgm = None
-    
-#    if len(channel_naming)==0:
-    # Added S. Zoletnik 9 Aug 2024
-    if (len(dataobject.shape) == 1):
-       processed_data = proc_chopsignals_single(dataobject=dataobject,
-                                                timerange=timerange,
-                                                samplerange=samplerange,
-                                                test=test, on_options=on_options,
-                                                off_options=off_options, bgm=bgm, options=options)
-    else:
-        # The channels are processed in parallel
-        partial_proc_func = partial(proc_chopsignals_single,
-                                    timerange=timerange,
-                                    samplerange=samplerange,
-                                    test=test, on_options=on_options,
-                                    off_options=off_options,  bgm=bgm, options=options)
         channels = dataobject.get_coordinate_object(channel_naming[0]).values
         num_of_channels = len(channels)
-        divide_to = 10
-        results =[]
+        batch_size = 1 + num_of_channels // 10
+        results = []
+        with mp.Pool(min(num_of_channels, (mp.cpu_count() + 1) // 2)) as pool:
+            for start in range(0, num_of_channels, batch_size):
+                channel_data = [dataobject.slice_data(slicing={channel_naming[0]: channel})
+                                for channel in channels[start:start + batch_size]]
+                results.extend(pool.map(process_channel, channel_data))
+                print(f'Multichannel signal processing finished {len(results) * 100 // num_of_channels}%')
 
-        for index in range(divide_to+1):
-            with mp.Pool(int((mp.cpu_count()+1)/2)) as pool:
-                curr_channels=channels[index*int(1+num_of_channels/divide_to):(index+1)*int(1+num_of_channels/divide_to)]
-                channel_data = [dataobject.slice_data(slicing={channel_naming[0]: channel}) for channel
-                                                               in curr_channels]
-                del curr_channels
-                gc.collect()
-                results = results + pool.map(partial_proc_func, channel_data)
-                print('Multichannel signal processing finished '+str(int(len(results)/num_of_channels*100))+'%')
-        for channel_processed_data in results:
-            if not ("processed_data" in locals()):
-                processed_data = channel_processed_data
-            else:
-                if len(processed_data.data.shape) == 1:
-                    processed_data.data=np.stack((processed_data.data, channel_processed_data.data), axis=1)
-                    processed_data.error=np.stack((processed_data.error, channel_processed_data.error), axis=1)
-                else:
-                    processed_data.data=np.hstack((processed_data.data, np.expand_dims(channel_processed_data.data, axis=1)))
-                    processed_data.error=np.hstack((processed_data.error, np.expand_dims(channel_processed_data.error, axis=1)))
+    processed_data = results[0]
+    processed_data.data = np.stack([result.data for result in results], axis=1)
+    processed_data.error = np.stack([result.error for result in results], axis=1)
 
-        del results
-        del channel_data
-        gc.collect()
-
-        processed_data.shape = processed_data.data.shape
-        # adding the channel coordinates
-        channel_dimension = dataobject.get_coordinate_object(channel_naming[0]).dimension_list
-        for coordinate in dataobject.coordinates:
-            if coordinate.dimension_list == channel_dimension:
-                naming_coord = copy.deepcopy(coordinate)
-                naming_coord.dimension_list = [1]
-                processed_data.add_coordinate_object(naming_coord)
+    processed_data.shape = processed_data.data.shape
+    # adding the channel coordinates
+    channel_dimension = dataobject.get_coordinate_object(channel_naming[0]).dimension_list
+    for coordinate in dataobject.coordinates:
+        if coordinate.dimension_list == channel_dimension:
+            naming_coord = copy.deepcopy(coordinate)
+            naming_coord.dimension_list = [1]
+            processed_data.add_coordinate_object(naming_coord)
     return processed_data
 
 def process_chopped_dataobject(dataobject, options={}):
