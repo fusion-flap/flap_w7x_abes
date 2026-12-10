@@ -37,9 +37,15 @@ def overview_plot(date=None, exp_id=None, reference_days=[], last_minutes=None, 
         except:
             logtext += f'CALCULATED RESISTANCE R_emit=NaN MOhm  R_ext=NaN MOhm\n'
         
+        # for OP2.4 up to 20281028.014
         beam_log.em_resistance = 82
         # beam_log.ex_resistance = 72
         beam_log.ex_resistance = 280.5 # due to possible leakage
+
+        # as of 20281028.015
+        beam_log.ex_resistance = 82
+        # beam_log.ex_resistance = 72
+        beam_log.em_resistance = 280.5 # due to possible leakage
 
     if last_minutes is not None:
         beam_log_lastminutes = beam_log.slice_time(last_minutes)

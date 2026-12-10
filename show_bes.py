@@ -368,9 +368,12 @@ def plot_spectrogram(exp_id, channel, timeres=0.1, timestep=0.01,
                             )
     print("Signal obtained")
     
-    beam_on = dataobject.slice_data(slicing={'Sample':d_beam_on})
-    beam_on = beam_on.slice_data(summing={'Rel. Sample in int(Sample)':'Mean'})
-    beam_on.data = beam_on.data-np.min(beam_on.data)
+    if d_beam_on.get_coordinate_object("Time").step[0] < 1e-3: #fast modulation
+        beam_on = dataobject.slice_data(slicing={'Sample':d_beam_on})
+        beam_on = beam_on.slice_data(summing={'Rel. Sample in int(Sample)':'Mean'})
+        beam_on.data = beam_on.data-np.min(beam_on.data)
+    else:
+        beam_on = copy.deepcopy(dataobject)
         
     if fhigh is not None and flow>0:
         print(f"Filtering for [{flow}Hz,{fhigh}Hz]")
@@ -550,18 +553,18 @@ def check_chopper(exp_ID, start_delay=0, end_delay=0, time_window = None, channe
 if __name__ == '__main__':
     # plot_shot("20241127.070", plot_rawdata=True, plot_powerspect=False, resample=0)
 
-    # exp_id = "20250320.010"
-    # timerange = None
-    # channel = "ABES-19"
-    # timeres = 0.1
-    # timestep = 0.2
-    # plot_smoothening = 0.5
-    # flow=10
-    # fhigh=10000
-    # plot_spectrogram(exp_id, channel, timeres=timeres, timestep=timestep, timerange=timerange,
-    #                  flow=10, fhigh=10000, mode="Fluctuation")
+    exp_id = "20261110.032"
+    timerange = None
+    channel = "ABES-19"
+    timeres = 0.1
+    timestep = 0.2
+    plot_smoothening = 0.5
+    flow=100
+    fhigh=10000
+    plot_spectrogram(exp_id, channel, timeres=timeres, timestep=timestep, timerange=timerange,
+                      flow=10, fhigh=10000, mode="Fluctuation")
 
     # globals()[sys.argv[1]](*sys.argv[2:])
     
-    check_chopper("20260930.083", start_delay=0, end_delay=0, time_window = [1,1.001], channel="ABES-13", options={})
+    # check_chopper("20260930.083", start_delay=0, end_delay=0, time_window = [1,1.001], channel="ABES-13", options={})
 

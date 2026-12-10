@@ -1,19 +1,29 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Mon Nov 11 10:37:07 2024
+Created on Tue Oct 13 15:27:19 2026
 
 @author: apdcam
 """
 
 import flap
-import flap_w7x_abes
+import os
+from matplotlib import pyplot as plt
 
-# flap_w7x_abes.plot_power("20241106.027",signals="ABES-*", plot_type="grid", signal_type='raw',
-#                          beam_on=True, timerange=[0.5,1],
-#                          crosspower_amplitude=True, resample=None)
+folder = "/home/apdcam/repos/flap_modules/flap_spade/recon/"
+# filename = "20261006.044_1_autosave.hdf5"
+filename2 = "20261015.065_4.499999999990623e-06-10.9179945_light_recon_1792495196996.hdf5"
 
-# clean_abes = flap_w7x_abes.get_clean_abes("20241106.055",signals="ABES-20", signal_type="beam", timerange=[0.1,1.8])
-# clean_abes.plot()
+# data = flap.load(os.path.join(folder, filename))
+data2 = flap.load(os.path.join(folder, filename2))
 
-flap_w7x_abes.test_chopper_timing("20241106.055", signal="ABES-20", timerange=[3,3.001])
+# index = 100
+# plt.subplot(2,1,1)
+# plt.plot(data.data[:,index])
+# plt.pcolormesh(data.data)
+# plt.title(f"{data.get_coordinate_object('Time').values[index]}")
+# plt.subplot(2,1,2)
+# plt.plot(data2.data[index,:])
+
+plt.figure()
+plt.pcolormesh(data2.data[::1000,:])

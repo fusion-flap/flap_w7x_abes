@@ -15,7 +15,7 @@ from scipy.ndimage import median_filter
 
 if __name__ == '__main__':
 
-    shotID = '20240307.047'
+    shotID = '20261015.008'
     a = flap_w7x_abes.ShotSpatCal(shotID)
     sdf
     images = a.calc_chan_range()

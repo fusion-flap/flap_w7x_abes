@@ -4,10 +4,13 @@ Created on Sun Oct 10 21:15:27 2021
 
 @author: Zoletnik
 """
-
+import warnings
 import matplotlib.pyplot as plt
 import numpy as np
-from nptdms import TdmsFile
+try:
+	from nptdms import TdmsFile
+except:
+	warnings.warn("Unable to load nptdms library, no BORI log")
   
 import datetime
 import os

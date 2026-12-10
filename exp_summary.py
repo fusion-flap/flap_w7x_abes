@@ -12,6 +12,7 @@ import matplotlib.pyplot as plt
 import pickle
 import numpy as np
 import copy
+import traceback
 
 import flap
 import flap_w7x_abes
@@ -217,6 +218,18 @@ def exp_summary(exp_ID,timerange=None,datapath=None,channels=range(10,30),test=F
                                  name='Chopper_time',
                                  options=beam_on_state
                                  )
+        #if we have poloidal modulation
+        d_beam_on2 = None
+        try:
+            beam_on2_state = {'State':{'Chop': 0, 'Defl': 1},'Start':on_start,'End':on_end,'Datapath':options['Datapath']}
+            d_beam_on2=flap.get_data('W7X_ABES',
+                                     exp_id=exp_ID,
+                                     name='Chopper_time',
+                                     options=beam_on2_state
+                                     )
+        except Exception as e:
+            print(e)
+        
         beam_off_state = {'State':{'Chop': 1, 'Defl': 0},'Start':on_start,'End':on_end,'Datapath':options['Datapath']}
         d_beam_off=flap.get_data('W7X_ABES',
                                  exp_id=exp_ID,
@@ -240,6 +253,14 @@ def exp_summary(exp_ID,timerange=None,datapath=None,channels=range(10,30),test=F
                                 summing={'Rel. Sample in int(Time)':'Mean'},
                                 options={'Regenerate':True,'Partial intervals':False}
                                 )
+            if d_beam_on2 is not None:
+                d_on2 = d.slice_data(slicing={'Time':d_beam_on2},
+                                    summing={'Rel. Sample in int(Time)':'Mean'},
+                                    options={'Regenerate':True,'Partial intervals':False}
+                                    )
+                if np.nanmean(d_on2.data) > np.nanmean(d_on.data):
+                    d_on = d_on2
+                    
             d_off = d.slice_data(slicing={'Time':d_beam_off},
                                  summing={'Rel. Sample in int(Time)':'Mean'},
                                  options={'Regenerate':True,'Partial intervals':False}
@@ -262,12 +283,20 @@ def exp_summary(exp_ID,timerange=None,datapath=None,channels=range(10,30),test=F
             d_on_data = d_on_data[ind]
             d_off_data = d_off_data[ind]
             d_clean = d_on_data - d_off_data
+            
+            # #removing peaks:
+            jumps = np.abs(d_clean[1:-1] - (d_clean[0:-2]+d_clean[2:])*0.5)
+            jumps = np.concatenate([[0],jumps])
+            if np.mean(np.abs(jumps)) < np.mean(d_clean)*2: #only for useable channels
+                d_clean[np.where(np.abs(jumps)>np.nanmean(d_clean)*0.5)] -= jumps[np.where(np.abs(jumps)>np.nanmean(d_clean)*0.5)]
+
+            
             maxraw = max([maxraw,
                           max(d_on_data),
                           max(d_off_data)])
             if (i == 0):
                 sig = np.zeros((len(d_clean),len(channels)))
-            sig[:,i] = d_clean
+            sig[:len(d_clean),i] = d_clean[:sig.shape[0]]
         
         max_loc = np.unravel_index(np.argmax(sig), sig.shape)
         d_max = sig[max_loc]
@@ -289,8 +318,10 @@ def exp_summary(exp_ID,timerange=None,datapath=None,channels=range(10,30),test=F
         else:
             ind = np.nonzero(s >= np.max(s) * 0.1)[0]
             data['Good signal start'] = timescale[ind[0]]
-            data['Good signal end'] = timescale[ind[-1]]  
-
+            try:
+                data['Good signal end'] = timescale[ind[-1]]
+            except IndexError:
+                data['Good signal end'] = timescale[ind[-2]]
         if extended:
             data["APD voltage"] = d.info['Config']['APDCAM_bias1']
             data["MPPC voltage"] = d.info['Config']['APDCAM_bias2']
@@ -303,6 +334,7 @@ def exp_summary(exp_ID,timerange=None,datapath=None,channels=range(10,30),test=F
 
     except Exception as e:
 #        txt += ' --- {:s} ---'.format(str(e))
+        # data['error'] = str(traceback.format_exc())
         data['error'] = str(e)
         data['exp_ID'] = exp_ID
         data['Chopper mode'] = ''
@@ -497,8 +529,7 @@ def find_experiment(search_dict,datafile='exp_summaries.dat',list_keys='True'):
     return np.array(df['exp_ID'])[index]
         
 if __name__ == '__main__':
-    pass
-    out = exp_summary('20260924.077', datapath="/data")
+    out = exp_summary('20261007.019', timerange=[1,5], extended=True, datapath="/data")
     print(out)
     # df = 'c:/Users/Zoletnik/OneDrive - energia.mta.hu/Megosztott dokumentumok - FPL/Projects/Experiments/W7-X/ABES/op21/Log/exp_summaries_2023.dat'
     # print(find_experiment({"Chopper mode":'Timed',

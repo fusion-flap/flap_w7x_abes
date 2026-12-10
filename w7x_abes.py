@@ -25,6 +25,159 @@ from . import spatcal
 
 if (flap.VERBOSE):
     print("Importing flap_w7x_abes")
+    
+def fast_slice_periodic_intervals(dataobject, interval_object, sample_coord_name='Sample',
+                                  partial_intervals=True):
+    """
+    Fast replacement for:
+        dataobject.slice_data(slicing={sample_coord_name: interval_object},
+                              options={'Partial intervals': partial_intervals})
+    for REGULAR, EQUAL-LENGTH intervals (e.g. chopper beam-on/off periods).
+    """
+    sample_coord = dataobject.get_coordinate_object(sample_coord_name)
+    int_coord = interval_object.get_coordinate_object(sample_coord_name)
+    if not (sample_coord.mode.equidistant and int_coord.mode.equidistant):
+        raise ValueError("Requires equidistant Sample coordinates.")
+
+    n_int = interval_object.shape[int_coord.dimension_list[0]]
+    period_step = int_coord.step[0]
+
+    half_width = (int_coord.value_ranges if int_coord.mode.range_symmetric
+                  else int_coord.value_ranges[1])
+    width_samples = int(round(np.atleast_1d(half_width)[0]))
+    n_in_int = 2 * width_samples + 1 if int_coord.mode.range_symmetric else width_samples + 1
+
+    data_step = sample_coord.step[0]
+    left_edge0 = int_coord.start - (width_samples if int_coord.mode.range_symmetric else 0)
+    start_index = int(round((left_edge0 - sample_coord.start) / data_step))
+    step_index = int(round(period_step / data_step))
+
+    n_samples = dataobject.shape[sample_coord.dimension_list[0]]
+
+    idx_start = start_index + np.arange(n_int) * step_index
+    idx_full = idx_start[:, None] + np.arange(n_in_int)[None, :]
+    valid_mask = (idx_full >= 0) & (idx_full < n_samples)
+
+    if partial_intervals:
+        keep = valid_mask.any(axis=1)
+    else:
+        keep = valid_mask.all(axis=1)
+
+    idx_start = idx_start[keep]
+    idx_full = idx_full[keep]
+    valid_mask = valid_mask[keep]
+    n_int = idx_start.size
+    if n_int == 0:
+        raise ValueError("No intervals remain after applying Partial intervals option.")
+
+    idx_clipped = np.clip(idx_full, 0, n_samples - 1)
+
+    def gather_and_mask(arr):
+        out = arr[idx_clipped].astype(float, copy=False)
+        out[~valid_mask] = np.nan
+        return out.T
+
+    data_matrix = gather_and_mask(dataobject.data)
+
+    err_matrix = None
+    if dataobject.error is not None:
+        if isinstance(dataobject.error, list):
+            err_matrix = [gather_and_mask(dataobject.error[0]), gather_and_mask(dataobject.error[1])]
+        else:
+            err_matrix = gather_and_mask(dataobject.error)
+
+    out = flap.DataObject(data_array=data_matrix, error=err_matrix,
+                           data_unit=dataobject.data_unit, exp_id=dataobject.exp_id,
+                           data_title=dataobject.data_title, info=dataobject.info,
+                           data_source=dataobject.data_source)
+
+    # --- 'Sample' coordinate pair ---
+    start_sample_values = sample_coord.start + idx_start * data_step
+    out.add_coordinate_object(flap.Coordinate(
+        name='Start Sample in int(Sample)', unit='n.a.',
+        mode=flap.CoordinateMode(equidistant=False),
+        shape=[n_int], values=start_sample_values, dimension_list=[1]))
+
+    rel_sample_coord = flap.Coordinate(
+        name='Rel. Sample in int(Sample)', unit='n.a.',
+        mode=flap.CoordinateMode(equidistant=True),
+        start=type(sample_coord.start)(0), step=[data_step], dimension_list=[0])
+    rel_sample_coord.values = np.array([type(sample_coord.start)(0)])
+    out.add_coordinate_object(rel_sample_coord)
+
+    # --- 'Time' coordinate pair (if present) ---
+    try:
+        time_coord = dataobject.get_coordinate_object('Time')
+        start_time_values = time_coord.start + idx_start * time_coord.step[0]
+        out.add_coordinate_object(flap.Coordinate(
+            name='Start Time in int(Sample)', unit='Second',
+            mode=flap.CoordinateMode(equidistant=False),
+            shape=[n_int], values=start_time_values, dimension_list=[1]))
+
+        rel_time_coord = flap.Coordinate(
+            name='Rel. Time in int(Sample)', unit='Second',
+            mode=flap.CoordinateMode(equidistant=True),
+            start=type(time_coord.start)(0), step=[time_coord.step[0]], dimension_list=[0])
+        rel_time_coord.values = np.array([type(time_coord.start)(0)])
+        out.add_coordinate_object(rel_time_coord)
+    except ValueError:
+        pass
+
+    out.shape = out.data.shape
+    return out
+
+def fast_slice_channel(dataobject, channel_naming, channel):
+    coord = dataobject.get_coordinate_object(channel_naming)
+    if len(coord.dimension_list) != 1:
+        raise ValueError("Channel coordinate must change along a single dimension.")
+    dim = coord.dimension_list[0]
+
+    values = np.asarray(coord.values)
+    match = np.nonzero(values == channel)[0]
+    if match.size == 0:
+        raise ValueError(f"{channel_naming}: {channel} is not present")
+    idx = int(match[0])          # force plain Python int, not numpy scalar
+
+    new_data = np.take(dataobject.data, idx, axis=dim)
+    new_error = None
+    if dataobject.error is not None:
+        if isinstance(dataobject.error, list):
+            new_error = [np.take(e, idx, axis=dim) for e in dataobject.error]
+        else:
+            new_error = np.take(dataobject.error, idx, axis=dim)
+
+    out = copy.copy(dataobject)
+    out.data = new_data
+    out.error = new_error
+    out.shape = new_data.shape
+
+    new_coords = []
+    for c in dataobject.coordinates:
+        c_new = copy.copy(c)
+        if dim in c.dimension_list:
+            if len(c.dimension_list) == 1:
+                if c.mode.equidistant:
+                    c_new.values = np.array([c.start + idx * c.step[0]])
+                else:
+                    c_new.values = np.atleast_1d(np.asarray(c.values)[idx])
+                c_new.mode = copy.copy(c.mode)
+                c_new.mode.equidistant = False
+                c_new.dimension_list = []
+                c_new.shape = []
+            else:
+                index = [slice(None)] * len(dataobject.shape)
+                index[dim] = idx
+                if not c.mode.equidistant:
+                    c_new.values = np.asarray(c.values)[tuple(index)]
+                    c_new.shape = c_new.values.shape
+                c_new.dimension_list = [d - 1 if d > dim else d
+                                        for d in c.dimension_list if d != dim]
+        else:
+            c_new.dimension_list = [d - 1 if d > dim else d for d in c.dimension_list]
+        new_coords.append(c_new)
+    out._DataObject__coordinates = new_coords
+
+    return out
 
 def abes_get_config(xml):
     retval = {}
@@ -189,6 +342,46 @@ def abes_get_config(xml):
     retval['det_type_list'] = list(det_type_list)
 
     return retval
+
+def fast_interp_background(dataobject_beam_off, dataobject_beam_on):
+    """
+    Fast replacement for:
+        dataobject_beam_off.slice_data(slicing={'Time': dataobject_beam_on},
+                                       options={'Inter': 'Linear'})
+    Linearly interpolates background data (beam_off) onto beam_on's time points.
+    Assumes 'Time' coordinate of beam_off is 1D and monotonically increasing.
+    """
+    t_off = np.asarray(dataobject_beam_off.coordinate('Time')[0]).flatten()
+    t_on = np.asarray(dataobject_beam_on.coordinate('Time')[0]).flatten()
+
+    data_off = dataobject_beam_off.data
+    orig_shape = data_off.shape
+
+    # Bring the "Time" axis to the front for simple indexing
+    if data_off.ndim == 1:
+        interp_data = np.interp(t_on, t_off, data_off)
+    else:
+        idx = np.searchsorted(t_off, t_on)
+        idx = np.clip(idx, 1, len(t_off) - 1)
+        t0, t1 = t_off[idx - 1], t_off[idx]
+        frac = ((t_on - t0) / (t1 - t0))[:, None]
+        interp_data = data_off[idx - 1] * (1 - frac) + data_off[idx] * frac
+
+    out = copy.deepcopy(dataobject_beam_on)
+    out.data = interp_data.reshape((len(t_on),) + orig_shape[1:])
+    out.shape = out.data.shape
+
+    if dataobject_beam_off.error is not None:
+        err_off = dataobject_beam_off.error
+        if err_off.ndim == 1:
+            out.error = np.interp(t_on, t_off, err_off)
+        else:
+            out.error = err_off[idx - 1] * (1 - frac) + err_off[idx] * frac
+    else:
+        out.error = None
+
+    return out
+
 
 def read_geri_settings(geri_settings_file: str):
     
@@ -717,6 +910,7 @@ def chopper_timing_data_object(config, options, read_samplerange=None):
             # instrument_delay = -14/Decimal(1000000)
             # instrument_delay = -28/Decimal(1000000)
             instrument_delay = -4/Decimal(1000000)
+            # instrument_delay = -8/Decimal(1000000)
             # instrument_delay = -30/Decimal(1000000)
             # instrument_delazy= -17/3-1/3*period time[microsec]
         elif (config['APDCAM_f_sample'] == Decimal(1e6)):
@@ -1362,7 +1556,6 @@ def proc_chopsignals_single(dataobject=None, exp_id=None,timerange=None,
                                         for slow modulated operation if we average for the chopping
         OUTPUT: The background subtracted A-BES data
     """
-
     options_default = {'Average Chopping Period': True,
                        'Deflection': 0}
     options = {**options_default, **options}
@@ -1436,6 +1629,8 @@ def proc_chopsignals_single(dataobject=None, exp_id=None,timerange=None,
             flap.plot('ABES', axes='Time', plot_options={'marker': 'o'})
             d_beam_on.plot(plot_type='scatter', axes=['Time', 2], options={'Force': True,'All': True})
             d_beam_off.plot(plot_type='scatter', axes=['Time', 0.1], options={'Force': True,'All': True})
+        
+        
         d = flap.slice_data('ABES',slicing={'Sample':d_beam_on})
         
         if options['Average Chopping Period'] is True:
@@ -1539,7 +1734,8 @@ def proc_chopsignals_single(dataobject=None, exp_id=None,timerange=None,
         while np.min(d_beam_on.coordinate("Sample")[0]) < np.min(dataobject.coordinate("Sample")[0]):
                 d_beam_on.get_coordinate_object("Sample").start += d_beam_on.get_coordinate_object("Sample").step[0]
         
-        dataobject_beam_on = dataobject.slice_data(slicing={'Sample': d_beam_on})
+        # dataobject_beam_on = dataobject.slice_data(slicing={'Sample': d_beam_on})
+        dataobject_beam_on = fast_slice_periodic_intervals(dataobject,  d_beam_on, partial_intervals=False)
 
         # For dataobject_beam_on.data the 0 dimension is along a constant 'Start Time in int(Time)' and 
         # "Rel. Time in int(Time)" varies. For dimension 1 it is 'Start Time in int(Time)' that varies
@@ -1549,13 +1745,17 @@ def proc_chopsignals_single(dataobject=None, exp_id=None,timerange=None,
             d_beam_off.shape = [int((dataobject.coordinate('Sample')[0][-1]-d_beam_off.coordinate('Sample')[0][0])/
                                    d_beam_off.get_coordinate_object('Sample').step)]
 
-        dataobject_beam_off = dataobject.slice_data(slicing={'Sample': d_beam_off}, options={'Partial intervals':True})
+        # dataobject_beam_off = dataobject.slice_data(slicing={'Sample': d_beam_off}, options={'Partial intervals':True})
+        dataobject_beam_off = fast_slice_periodic_intervals(dataobject,  d_beam_off, partial_intervals=True)
+
 
         dataobject_beam_off.error = None
         dataobject_beam_off = process_chopped_dataobject(dataobject_beam_off, options={'Average Chopping Period': True})
 
-        dataobject_background = dataobject_beam_off.slice_data(slicing={'Time': dataobject_beam_on},
-                                                               options={'Inter': 'Linear'})
+        #TODO
+        # dataobject_background = dataobject_beam_off.slice_data(slicing={'Time': dataobject_beam_on},
+        #                                                         options={'Inter': 'Linear'})
+        dataobject_background = fast_interp_background(dataobject_beam_off, dataobject_beam_on)
         # if bgm is not None: #backgroudn correction with the L and R channels
         #     dataobject_background.data *= bgm.slice_data(slicing={"Device R": dataobject}).data
             
@@ -1637,7 +1837,7 @@ def proc_chopsignals_single(dataobject=None, exp_id=None,timerange=None,
         if test is True:
             plt.plot(dataobject_beam_on.get_coordinate_object("Time").values,
                      dataobject_beam_on.data)
-    
+
         return dataobject_beam_on
 
 def chopped_signals(exp_ID,timerange=None,signals='ABES-[1-40]',datapath=None,background=False):
@@ -1771,7 +1971,7 @@ def proc_chopsignals(dataobject=None, exp_id=None,timerange=None,
         if name in dataobject.coordinate_names():
             channel_naming.append(name)
     
-    off_axis_background_correction = True
+    # off_axis_background_correction = True
     if off_axis_background_correction is True: 
         #In this case the signals on the L and R channels are used to correct for variatiosn on the background
         #This might be necessary for a slow modulated beam using sodium neutralization
@@ -1804,8 +2004,9 @@ def proc_chopsignals(dataobject=None, exp_id=None,timerange=None,
         for index in range(divide_to+1):
             with mp.Pool(int((mp.cpu_count()+1)/2)) as pool:
                 curr_channels=channels[index*int(1+num_of_channels/divide_to):(index+1)*int(1+num_of_channels/divide_to)]
-                channel_data = [dataobject.slice_data(slicing={channel_naming[0]: channel}) for channel
-                                                               in curr_channels]
+                # channel_data = [dataobject.slice_data(slicing={channel_naming[0]: channel}) for channel
+                #                                                in curr_channels]
+                channel_data = [fast_slice_channel(dataobject, channel_naming[0], channel) for channel in curr_channels]
                 del curr_channels
                 gc.collect()
                 results = results + pool.map(partial_proc_func, channel_data)
@@ -1904,10 +2105,10 @@ def process_chopped_dataobject(dataobject, options={}):
     time_data = np.asarray(sorted(zip(dataobject.get_coordinate_object("Time").values,
                                       dataobject.get_coordinate_object("Sample").values,
                                       dataobject.data)))
+    
+    order = np.argsort(dataobject.get_coordinate_object("Time").values)
 
-    dataobject.get_coordinate_object("Time").values = time_data[:,0]
-    dataobject.get_coordinate_object("Sample").values = time_data[:,1]
-    dataobject.data = time_data[:,2]
+    
 
     return dataobject
 
