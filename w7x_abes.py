@@ -1255,11 +1255,21 @@ def w7x_abes_get_data(exp_id=None, data_name=None, no_data=False, options=None, 
                     except Exception:
                         raise IOError("Error reading from file: " + fn)
                 offset_data[i_ch] = np.int16(np.mean(d))
+            # 2026-12-31 Joy Ziteng https://github.com/fusion-flap/flap_w7x_abes
+            # The inversion (full-scale - reading) used to be evaluated directly
+            # on the int16 arrays. With numpy >= 2 a Python integer such as
+            # 2**16-1 no longer takes part in the int16 arithmetic and raises
+            # "OverflowError: Python integer 65535 out of bounds for int16",
+            # so every read with APDCAM_bits = 16 died here. Inverting in a
+            # wider integer type and casting back keeps the previous results
+            # for every bit depth that fits int16, and stops the silent
+            # wrap-around for the ones that do not.
+            _fullscale = 2 ** config['APDCAM_bits'] - 1
             if (scale_to_volts):
-                offset_data = ((2 ** config['APDCAM_bits'] - 1) - offset_data) \
-                            / (2. ** config['APDCAM_bits'] - 1) * 2
+                offset_data = ((_fullscale - offset_data.astype(np.int64))
+                            / float(_fullscale) * 2)
             else:
-                offset_data = (2 ** config['APDCAM_bits'] - 1) - offset_data
+                offset_data = (_fullscale - offset_data.astype(np.int64)).astype(np.int16)
     except ValueError as e:
         warnings.warn(str(e))
         offset_timerange = None
@@ -1296,11 +1306,13 @@ def w7x_abes_get_data(exp_id=None, data_name=None, no_data=False, options=None, 
                     raise IOError("Error reading from file: " + fn)
                 if (len(d) != ndata_read):
                     raise(IOError("Truncated file, could not read enough data."))
+                # see the note on offset_data above: invert in int64, then
+                # hand back the dtype the caller declared
+                _fullscale = 2 ** config['APDCAM_bits'] - 1
                 if (scale_to_volts):
-                    d = ((2 ** config['APDCAM_bits'] - 1) - d) \
-                                / (2. ** config['APDCAM_bits'] - 1) * 2
+                    d = (_fullscale - d.astype(np.int64)) / float(_fullscale) * 2
                 else:
-                    d = (2 ** config['APDCAM_bits'] - 1) - d
+                    d = (_fullscale - d.astype(np.int64)).astype(np.int16)
                 if (offset_timerange is not None):
                         d -= offset_data[i]
             if (_options['Resample'] is not None):
